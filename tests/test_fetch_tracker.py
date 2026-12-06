@@ -123,7 +123,7 @@ def test_should_fetch_returns_true_when_threshold_exceeded_no_match():
     assert tracker.should_fetch("Indiana Fever") is True
 
 
-# --- full seasons: a long schedule waits at least the season interval ---
+# --- full seasons: a long schedule waits the season interval, whatever band its next match is in ---
 
 SEASON = FETCH_THRESHOLDS["season"]
 NEAR_DAYS = FETCH_THRESHOLDS["near"]["days"] + 0.1  # an NBA team's next game is always in the near band
@@ -140,7 +140,7 @@ def test_a_full_season_is_not_fetched_after_the_near_interval():
 def test_a_full_season_is_fetched_after_the_season_interval():
     """The longer wait still ends: a change shows up within the season interval."""
     tracker = make_tracker()
-    seed_entry(tracker, "San Antonio Spurs", hours_ago=SEASON["min_recheck_hours"] + 0.1,
+    seed_entry(tracker, "San Antonio Spurs", hours_ago=SEASON["recheck_hours"] + 0.1,
                days_until_match=NEAR_DAYS, match_count=SEASON["min_matches"])
     assert tracker.should_fetch("San Antonio Spurs") is True
 
@@ -153,13 +153,12 @@ def test_fewer_matches_than_a_season_keep_the_near_interval():
     assert tracker.should_fetch("France - Basketball National Team") is True
 
 
-def test_the_season_rule_never_shortens_a_longer_wait():
-    """In the preseason the first game is far away: the far interval, which is longer, stays."""
+def test_a_full_season_with_a_far_next_game_is_fetched_after_the_season_interval():
+    """The league can add a game before the next known one (an NBA Cup week): the far interval would hide it longer."""
     tracker = make_tracker()
-    far_hours = FETCH_THRESHOLDS["far"]["recheck_hours"]
-    seed_entry(tracker, "Los Angeles Lakers", hours_ago=0,
-               days_until_match=FETCH_THRESHOLDS["far"]["days"] + 0.1, match_count=SEASON["min_matches"] + 50)
-    assert tracker.hours_until_next_fetch("Los Angeles Lakers") == pytest.approx(max(far_hours, SEASON["min_recheck_hours"]), abs=0.01)
+    seed_entry(tracker, "League team", hours_ago=SEASON["recheck_hours"] + 0.1,
+               days_until_match=FETCH_THRESHOLDS["far"]["days"] + 1.2, match_count=SEASON["min_matches"] + 47)
+    assert tracker.should_fetch("League team") is True
 
 
 # --- record_fetch tests ---
@@ -406,7 +405,7 @@ def test_failed_fetch_is_retried_after_the_failed_interval():
     """A failure overrides the normal schedule: the entity is due again after the short 'failed' interval."""
     clock = FakeClock()
     tracker = make_tracker(clock=clock)
-    tracker.record_fetch("Lakers", clock.now() + timedelta(days=10), 66)  # far match: normally 48h
+    tracker.record_fetch("Lakers", clock.now() + timedelta(days=10), 5)  # far match: normally 48h
     clock.advance(hours=FETCH_THRESHOLDS["far"]["recheck_hours"])  # due again
     tracker.record_failure("Lakers")
 
@@ -434,7 +433,7 @@ def test_success_after_failure_returns_to_normal_schedule():
     clock = FakeClock()
     tracker = make_tracker(clock=clock)
     tracker.record_failure("Lakers")
-    tracker.record_fetch("Lakers", clock.now() + timedelta(days=10), 66)
+    tracker.record_fetch("Lakers", clock.now() + timedelta(days=10), 5)
 
     assert tracker.hours_until_next_fetch("Lakers") == pytest.approx(FETCH_THRESHOLDS["far"]["recheck_hours"])
 
