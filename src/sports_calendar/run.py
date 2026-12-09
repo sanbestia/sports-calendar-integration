@@ -44,49 +44,60 @@ class FetchOutcome:
     sync: SyncResult | None = None
     earliest: datetime.datetime | None = None  # the first match's start time, for the next fetch time
     error: str | None = None
+    full: bool = True  # the fetch read every page; a first-page fetch keeps the time of the last full one
 
 
-def _fetch(deps: RunDeps, name: str, entry: Query) -> list | None:
-    """Fetch one entity's upcoming matches; None when the fetch failed (the fetch logs why)."""
+def _fetch(deps: RunDeps, name: str, entry: Query, full: bool) -> list | None:
+    """Fetch one entity's upcoming matches, every page or only the first; None when the fetch failed (the fetch logs why)."""
     return deps.fetch_matches(
         deps.client,
         entity_id=entry.id,
         entity_name=name,
         sport=entry.sport,
         player_type=entry.player_type,
-        time_zone=str(deps.tz)
+        time_zone=str(deps.tz),
+        first_page_only=not full
     )
 
 
-def _sync(deps: RunDeps, entry: Query, matches: list) -> SyncResult:
-    """Write one entity's matches to its calendar and return what changed."""
+def _sync(deps: RunDeps, entry: Query, matches: list, full: bool) -> SyncResult:
+    """Write one entity's matches to its calendar and return what changed. Only the list of a full fetch is the whole
+    schedule, so only its sync deletes the events of games that are not in it."""
     return deps.sync_events(
         service=deps.calendar_service,
         calendar_id=entry.calendar_id,
         game_list=matches,
         time_zone=str(deps.tz),
         entity_id=entry.id,
-        clock=deps.clock
+        clock=deps.clock,
+        delete_orphans=full
     )
 
 
 def _fetch_and_sync(name: str, entry: Query, deps: RunDeps) -> FetchOutcome:
-    """Fetch one entity's matches and write them to its calendar. A failed fetch is a failure, not an empty schedule."""
-    matches = _fetch(deps, name, entry)
+    """Fetch one entity's matches and write them to its calendar. A failed fetch is a failure, not an empty schedule.
+
+    The tracker says if the fetch reads every page or only the first (a full season between its weekly full fetches).
+    """
+    full = deps.fetch_tracker.needs_full_fetch(name)
+    matches = _fetch(deps, name, entry, full)
     if matches is None:
         return FetchOutcome("failed", error="fetch failed (see the log)")
     if not matches:
-        return _empty_outcome(name, entry, deps)
-    return FetchOutcome("matches", matches=len(matches), sync=_sync(deps, entry, matches),
-                        earliest=min(match.start_time for match in matches))
+        return _empty_outcome(name, entry, deps, full)
+    return FetchOutcome("matches", matches=len(matches), sync=_sync(deps, entry, matches, full),
+                        earliest=min(match.start_time for match in matches), full=full)
 
 
-def _empty_outcome(name: str, entry: Query, deps: RunDeps) -> FetchOutcome:
+def _empty_outcome(name: str, entry: Query, deps: RunDeps, full: bool) -> FetchOutcome:
     """Sync an empty result only when the result before it was empty too: the sync then deletes the entity's
-    future events. One empty result is not enough, because the API can return nothing while a match exists."""
+    future events. One empty result is not enough, because the API can return nothing while a match exists.
+
+    An empty first page with an empty 'near' is the whole schedule, so this sync deletes after a first-page fetch too.
+    """
     if not deps.fetch_tracker.last_result_was_empty(name):
-        return FetchOutcome("empty")
-    return FetchOutcome("empty", sync=_sync(deps, entry, []))
+        return FetchOutcome("empty", full=full)
+    return FetchOutcome("empty", sync=_sync(deps, entry, [], full=True), full=full)
 
 
 def _record_fetch(deps: RunDeps, name: str, entry: Query, result: FetchOutcome) -> None:
@@ -95,7 +106,7 @@ def _record_fetch(deps: RunDeps, name: str, entry: Query, result: FetchOutcome) 
         deps.fetch_tracker.record_failure(name)
         return
     event_count = result.sync.event_count if result.sync else 0
-    deps.fetch_tracker.record_fetch(name, result.earliest, event_count, player_type=entry.player_type)
+    deps.fetch_tracker.record_fetch(name, result.earliest, event_count, player_type=entry.player_type, full=result.full)
 
 
 def _with_sync_failures(result: FetchOutcome) -> FetchOutcome:

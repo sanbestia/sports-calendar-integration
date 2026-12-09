@@ -28,7 +28,8 @@ def make_fake_match(start_time: datetime.datetime) -> MagicMock:
     return fake_match
 
 
-def make_deps(*, matches=None, fetch_fails=False, sync_side_effect=(1,), limit_reached=False, should_fetch=True) -> RunDeps:
+def make_deps(*, matches=None, fetch_fails=False, sync_side_effect=(1,), limit_reached=False, should_fetch=True,
+              full_fetch=True) -> RunDeps:
     """Run dependencies made of mocks and fakes; every collaborator is passed in, nothing is patched.
 
     Each mock has the real signature (create_autospec), so a call with a renamed or missing argument fails here too.
@@ -38,6 +39,7 @@ def make_deps(*, matches=None, fetch_fails=False, sync_side_effect=(1,), limit_r
     api_tracker.status.return_value = "API calls today: 1/100"
     fetch_tracker = create_autospec(FetchTracker, instance=True)
     fetch_tracker.should_fetch.return_value = should_fetch
+    fetch_tracker.needs_full_fetch.return_value = full_fetch
     fetch_tracker.hours_until_next_fetch.return_value = 3.0
     fetch_tracker.fail_streak.return_value = 0
     fetch_tracker.last_result_was_empty.return_value = False  # an empty result is a first one, which does not sync
@@ -62,7 +64,8 @@ def test_fetches_with_client_and_entity_fields():
     run_cycle(ALCARAZ_QUERIES, deps)
 
     deps.fetch_matches.assert_called_once_with(
-        deps.client, entity_id="275923", entity_name="Carlos Alcaraz", sport="tennis", player_type="player", time_zone="UTC"
+        deps.client, entity_id="275923", entity_name="Carlos Alcaraz", sport="tennis", player_type="player", time_zone="UTC",
+        first_page_only=False
     )
 
 
@@ -83,14 +86,50 @@ def test_records_earliest_match_and_count():
     deps = make_deps(matches=[make_fake_match(LATE), make_fake_match(EARLY)], sync_side_effect=(2,))
     run_cycle(ALCARAZ_QUERIES, deps)
 
-    deps.fetch_tracker.record_fetch.assert_called_once_with("Carlos Alcaraz", EARLY, 2, player_type="player")
+    deps.fetch_tracker.record_fetch.assert_called_once_with("Carlos Alcaraz", EARLY, 2, player_type="player", full=True)
 
 
 def test_records_an_empty_result_with_no_next_match():
     deps = make_deps(matches=[])
     run_cycle(ALCARAZ_QUERIES, deps)
 
-    deps.fetch_tracker.record_fetch.assert_called_once_with("Carlos Alcaraz", None, 0, player_type="player")
+    deps.fetch_tracker.record_fetch.assert_called_once_with("Carlos Alcaraz", None, 0, player_type="player", full=True)
+
+
+def test_a_first_page_fetch_syncs_without_deletes_and_keeps_the_last_full_fetch():
+    """Between its weekly full fetches a full season reads its first page: the sync only creates and updates, and
+    the fetch is recorded as a first-page one. A 'near' fallback result goes the same way."""
+    deps = make_deps(full_fetch=False)
+    run_cycle(ALCARAZ_QUERIES, deps)
+
+    assert deps.fetch_matches.call_args.kwargs["first_page_only"] is True
+    assert deps.sync_events.call_args.kwargs["delete_orphans"] is False
+    assert deps.fetch_tracker.record_fetch.call_args.kwargs["full"] is False
+
+
+def test_a_full_season_reads_every_page_once_a_week_and_its_first_page_on_the_other_days():
+    """With the real tracker: a season is fetched each day, and the 7th day after a full fetch is a full one again."""
+    days = 8
+    deps = make_deps(sync_side_effect=[30] * days)
+    deps.fetch_tracker = FetchTracker(":memory:", clock=deps.clock)
+    league = {"League team": Query(id="1001", sport="basketball", player_type="team", calendar_id="basketball_calendar_id")}
+    kinds = []
+    for _ in range(days):
+        deps.fetch_matches.return_value = [make_fake_match(deps.clock.now() + datetime.timedelta(days=1))]
+        run_cycle(league, deps)
+        kinds.append("first page" if deps.fetch_matches.call_args.kwargs["first_page_only"] else "full")
+        deps.clock.advance(hours=24)
+
+    assert deps.fetch_matches.call_count == days
+    assert kinds == ["full"] + ["first page"] * 6 + ["full"]
+
+
+def test_a_full_fetch_syncs_with_deletes():
+    deps = make_deps(full_fetch=True)
+    run_cycle(ALCARAZ_QUERIES, deps)
+
+    assert deps.fetch_matches.call_args.kwargs["first_page_only"] is False
+    assert deps.sync_events.call_args.kwargs["delete_orphans"] is True
 
 
 def deps_after_one_fetch(result_before: str | None, sync_result: SyncResult) -> RunDeps:
@@ -171,7 +210,7 @@ def test_any_sync_error_is_recorded_and_the_cycle_continues():
     run_cycle(TWO_ENTITY_QUERIES, deps)
 
     deps.fetch_tracker.record_failure.assert_called_once_with("Carlos Alcaraz")
-    deps.fetch_tracker.record_fetch.assert_called_once_with("T1", EARLY, 1, player_type="team")
+    deps.fetch_tracker.record_fetch.assert_called_once_with("T1", EARLY, 1, player_type="team", full=True)
 
 
 def test_any_fetch_error_is_recorded_and_the_cycle_continues():
@@ -181,7 +220,7 @@ def test_any_fetch_error_is_recorded_and_the_cycle_continues():
     run_cycle(TWO_ENTITY_QUERIES, deps)
 
     deps.fetch_tracker.record_failure.assert_called_once_with("Carlos Alcaraz")
-    deps.fetch_tracker.record_fetch.assert_called_once_with("T1", EARLY, 1, player_type="team")
+    deps.fetch_tracker.record_fetch.assert_called_once_with("T1", EARLY, 1, player_type="team", full=True)
 
 
 # --- what a run logs at INFO ---

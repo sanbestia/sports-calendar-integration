@@ -75,7 +75,7 @@ uv run sports-calendar
 
 Each run fetches and syncs every team or player that is due, then exits. To read another list, add `--queries <path>`. On a server, a systemd timer starts a run every 15 minutes: see [docs/operations.md](docs/operations.md).
 
-How often each team is fetched depends on its next match. The intervals are `FETCH_THRESHOLDS` in [`src/sports_calendar/config.py`](src/sports_calendar/config.py). When you change them or add teams, check that a normal day stays under 70 calls (`uv run db-stats avg_daily_calls`).
+How often each team is fetched depends on its next match. A team in its season (10 or more upcoming games) reads only the first page of its games each day, and the whole season once a week; only that weekly fetch removes the events of games that were dropped. The intervals are `FETCH_THRESHOLDS` in [`src/sports_calendar/config.py`](src/sports_calendar/config.py). When you change them or add teams, check that a normal day stays under 70 calls (`uv run db-stats avg_daily_calls`).
 
 ## API usage and history
 
