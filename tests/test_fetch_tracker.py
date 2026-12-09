@@ -161,6 +161,43 @@ def test_a_full_season_with_a_far_next_game_is_fetched_after_the_season_interval
     assert tracker.should_fetch("League team") is True
 
 
+# --- full fetches: a full season reads only its first page, and every page each full_fetch_days ---
+
+FULL_FETCH_DAYS = SEASON["full_fetch_days"]
+
+
+def test_a_full_season_reads_every_page_again_full_fetch_days_after_its_last_full_fetch():
+    """A first-page fetch keeps the time of the latest full fetch, so the full fetch comes back on time."""
+    clock = FakeClock()
+    tracker = make_tracker(clock=clock)
+    tracker.record_fetch("League team", clock.now() + timedelta(days=2), SEASON["min_matches"])
+    for _ in range(FULL_FETCH_DAYS - 1):
+        clock.advance(days=1)
+        assert tracker.needs_full_fetch("League team") is False
+        tracker.record_fetch("League team", clock.now() + timedelta(days=2), SEASON["min_matches"], full=False)
+
+    clock.advance(days=1)
+    assert tracker.needs_full_fetch("League team") is True
+
+
+@pytest.mark.parametrize("match_count", [0, 1, SEASON["min_matches"] - 1])
+def test_a_schedule_shorter_than_a_season_always_reads_every_page(match_count):
+    """A player or a cup run has one page at most: the first page would save no call and would skip the deletes."""
+    clock = FakeClock()
+    tracker = make_tracker(clock=clock)
+    tracker.record_fetch("Tennis player", clock.now() + timedelta(days=2), match_count, player_type="player")
+    clock.advance(hours=1)
+    assert tracker.needs_full_fetch("Tennis player") is True
+
+
+def test_an_entity_with_no_full_fetch_yet_reads_every_page():
+    """A new entity, and a row from before full fetches were recorded (the first fetch after the deploy)."""
+    tracker = make_tracker()
+    seed_entry(tracker, "League team", hours_ago=1, days_until_match=1, match_count=SEASON["min_matches"] + 47)
+    assert tracker.needs_full_fetch("New team") is True
+    assert tracker.needs_full_fetch("League team") is True
+
+
 # --- record_fetch tests ---
 
 def test_record_fetch_saves_entry_with_next_match():
