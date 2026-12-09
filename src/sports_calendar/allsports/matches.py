@@ -30,8 +30,9 @@ def _stage_name(round_info: RoundInfo | None, fallback: str) -> str:
     return fallback
 
 
-def _fetch_events(client: AllSportsClient, sport: str, player_type: str, entity_id: str) -> list[Event]:
-    """Return the upcoming events: every page of 'next', or the 'near' fallback when 'next' has none.
+def _fetch_events(client: AllSportsClient, sport: str, player_type: str, entity_id: str, first_page_only: bool) -> list[Event]:
+    """Return the upcoming events: every page of 'next' (only the first with first_page_only), or the 'near' fallback
+    when 'next' has none. The first page holds the soonest games.
 
     Raises AllSportsError when a request fails or a response cannot be read.
     """
@@ -45,7 +46,7 @@ def _fetch_events(client: AllSportsClient, sport: str, player_type: str, entity_
                 break
             raise AllSportsError(f"Empty response on page {page}")
         events += parsed.events
-        if not parsed.hasNextPage:
+        if not parsed.hasNextPage or first_page_only:
             break
         page += 1
         if page == _MAX_PAGES:  # a cut list would make the sync delete the games past the cap
@@ -112,15 +113,17 @@ def _log_found(matches: list[Match], time_zone: str) -> None:
                     f"next: {sanitize_for_log(str(next_match))} ({sanitize_for_log(time_zone)})")
 
 
-def get_next_matches(client: AllSportsClient, entity_id: str, entity_name: str, player_type: str, sport: str, time_zone: str) -> list[Match] | None:
+def get_next_matches(client: AllSportsClient, entity_id: str, entity_name: str, player_type: str, sport: str, time_zone: str,
+                     first_page_only: bool = False) -> list[Match] | None:
     """Fetch upcoming matches for an entity (a team or a player) from the AllSports API and return them as Match objects.
 
     Returns [] when the entity has no upcoming matches, and None when the fetch failed, so callers can retry
-    a failure soon instead of treating it as an empty schedule.
+    a failure soon instead of treating it as an empty schedule. With first_page_only, only the soonest page of
+    games is read: the list then ends before the entity's last games.
     """
-    logger.info(f"Looking for games featuring {sanitize_for_log(entity_name)}...")
+    logger.info(f"Looking for games featuring {sanitize_for_log(entity_name)}{' (first page)' if first_page_only else ''}...")
     try:
-        events = _fetch_events(client, sport, player_type, entity_id)
+        events = _fetch_events(client, sport, player_type, entity_id, first_page_only)
     except AllSportsError as e:
         logger.error(f"Couldn't get matches for {sanitize_for_log(entity_name)}: {e}")
         return None

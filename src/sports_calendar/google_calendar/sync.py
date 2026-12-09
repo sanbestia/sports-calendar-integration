@@ -270,8 +270,12 @@ def _delete_each(writer: _CalendarWriter, events: list[dict], kind: str) -> tupl
 
 
 def update_events(service: Resource, calendar_id: str, game_list: list[Match], time_zone: str, entity_id: str,
-                  clock: Clock | None = None) -> SyncResult:
-    """Sync a list of matches to Google Calendar: create new events, update changed ones, and delete orphans."""
+                  clock: Clock | None = None, delete_orphans: bool = True) -> SyncResult:
+    """Sync a list of matches to Google Calendar: create new events, update changed ones, and delete orphans.
+
+    Set delete_orphans to False when game_list is not the entity's whole schedule (a first-page fetch): a game
+    after its end is not an orphan. Extra copies of a listed game are deleted either way.
+    """
     clock = clock or Clock()
     now = clock.now()
     writer = _CalendarWriter(service, calendar_id, time_zone, updated_at=now.astimezone(), clock=clock)  # local time, for the description
@@ -279,7 +283,7 @@ def update_events(service: Resource, calendar_id: str, game_list: list[Match], t
     events, copies = _split_copies(writer.list_events(_lookback_start(now)))
     created, updated, failed_writes = _create_or_update(writer, game_list, _index_by_game_id(events))
     game_ids = {str(game.game_id) for game in game_list}
-    orphans = [event for event in events if _is_orphan(event, entity_id, game_ids, now)]
+    orphans = [event for event in events if _is_orphan(event, entity_id, game_ids, now)] if delete_orphans else []
     deleted_orphans, failed_orphans = _delete_each(writer, orphans, "cancelled/orphaned")
     deleted_copies, failed_copies = _delete_each(writer, [copy for copy in copies if _belongs_to(copy, entity_id)], "duplicate")
     return SyncResult(_count_kept(events, game_ids) + created, created=created, updated=updated,

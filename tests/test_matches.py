@@ -99,6 +99,26 @@ def test_a_fetch_stops_at_the_page_cap_instead_of_spending_the_day_of_calls():
     assert len(session.requests) == 10
 
 
+def test_a_first_page_fetch_reads_one_page_of_next():
+    """The first page holds the soonest games: one call instead of a whole season's pages."""
+    session = FakeSession(FAKE_NEXT_RESPONSE_PAGE_1)
+
+    result = get_next_matches(make_client(session), "1001", "League team", "team", "basketball", "UTC", first_page_only=True)
+
+    assert [match.game_id for match in result] == ["1"]
+    assert len(session.requests) == 1
+
+
+def test_a_first_page_fetch_keeps_the_near_fallback():
+    """'near' can show a match while 'next' is empty (it happens in tennis), for a first-page fetch too."""
+    session = FakeSession("", FAKE_NEAR_RESPONSE)
+
+    result = get_next_matches(make_client(session), "1002", "Tennis player", "player", "tennis", "UTC", first_page_only=True)
+
+    assert [match.game_id for match in result] == ["1"]
+    assert session.urls[-1].endswith("/near")
+
+
 def test_falls_back_to_near_endpoint():
     """Falls back to 'near' endpoint when 'next' returns empty."""
     session = FakeSession(

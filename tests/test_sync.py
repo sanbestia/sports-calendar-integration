@@ -419,6 +419,20 @@ def test_extra_copies_of_a_game_are_deleted():
     assert (result.event_count, result.deleted, result.failed) == (1, 1, 0)
 
 
+def test_a_list_that_is_not_the_whole_schedule_deletes_no_orphan_but_still_deletes_copies():
+    """A first-page fetch ends before the entity's last games: an event of a later game is not an orphan."""
+    later_game = make_existing_event(game_id="999")
+    first, second = make_existing_event(game_id="123"), make_existing_event(game_id="123")
+    later_game["id"], first["id"], second["id"] = "later_game", "copy_1", "copy_2"
+    mock_service = make_mock_service([later_game, first, second])
+
+    result = update_events(service=mock_service, calendar_id="cal", time_zone="UTC", entity_id="h1",
+                           game_list=[make_match(game_id="123")], delete_orphans=False)
+
+    mock_service.events().delete.assert_called_once_with(calendarId="cal", eventId="copy_2")
+    assert (result.deleted, result.failed) == (1, 0)
+
+
 @pytest.mark.parametrize("error_status, tries, created", [(503, 1, 0), (429, 2, 1)])
 def test_an_insert_is_retried_only_after_a_rate_limit(error_status, tries, created):
     """After a 5xx the event may exist already, and a second insert would make a copy; the next fetch sees which.
