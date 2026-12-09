@@ -17,6 +17,7 @@ _ADDED_COLUMNS = {
     "fail_streak": "INTEGER NOT NULL DEFAULT 0",
     "empty_since": "TEXT",
     "empty_wait_hours": "REAL",
+    "last_full_fetch": "TEXT",
 }
 
 
@@ -26,6 +27,11 @@ def _to_iso(time: datetime | None) -> str | None:
 
 def _from_iso(text: str | None) -> datetime | None:
     return datetime.fromisoformat(text) if text else None
+
+
+def _is_full_season(match_count: int) -> bool:
+    """A schedule of min_matches or more upcoming matches: a league season, which gets the season rules."""
+    return match_count >= FETCH_THRESHOLDS["season"]["min_matches"]
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,7 @@ class FetchState:
     fail_streak: int
     empty_since: datetime | None  # the first empty result of the current run of empty results
     empty_wait_hours: float | None
+    last_full_fetch: datetime | None  # the latest fetch that read every page (None before the first one)
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "FetchState":
@@ -49,6 +56,7 @@ class FetchState:
             fail_streak=row["fail_streak"],
             empty_since=_from_iso(row["empty_since"]),
             empty_wait_hours=row["empty_wait_hours"],
+            last_full_fetch=_from_iso(row["last_full_fetch"]),
         )
 
     @property
@@ -80,7 +88,8 @@ class FetchTracker(SqliteStore):
                     last_failed TEXT,
                     fail_streak INTEGER NOT NULL DEFAULT 0,
                     empty_since TEXT,
-                    empty_wait_hours REAL
+                    empty_wait_hours REAL,
+                    last_full_fetch TEXT
                 )
             """)
             columns = {name for (name,) in conn.execute("SELECT name FROM pragma_table_info('fetch_log')")}
@@ -100,6 +109,18 @@ class FetchTracker(SqliteStore):
             return 0.0
         return self._hours_left(state, self._clock.now())
 
+    def needs_full_fetch(self, entity_name: str) -> bool:
+        """Return True when the next fetch of this entity must read every page, not only the first one.
+
+        Only a full season reads just its first page, and only until full_fetch_days pass since its latest full fetch:
+        a first page cannot show that a later game was dropped, so the full fetch is the one that deletes such events.
+        """
+        with self._connect() as conn:
+            state = self._read_state(conn, entity_name)
+        if state is None or state.last_full_fetch is None or not _is_full_season(state.match_count):
+            return True
+        return self._clock.now() - state.last_full_fetch >= timedelta(days=FETCH_THRESHOLDS["season"]["full_fetch_days"])
+
     def fail_streak(self, entity_name: str) -> int:
         """Return how many fetches of this entity failed in a row (0 after a fetch that worked, or with no row)."""
         with self._connect() as conn:
@@ -118,7 +139,8 @@ class FetchTracker(SqliteStore):
         cursor = conn.cursor()
         cursor.row_factory = sqlite3.Row  # on this cursor only: other reads on the shared :memory: connection expect tuples
         row = cursor.execute("""
-            SELECT last_fetched, next_match, match_count, last_failed, fail_streak, empty_since, empty_wait_hours
+            SELECT last_fetched, next_match, match_count, last_failed, fail_streak, empty_since, empty_wait_hours,
+                   last_full_fetch
             FROM fetch_log WHERE team_name = ?
         """, (entity_name,)).fetchone()
         return FetchState.from_row(row) if row else None
@@ -153,7 +175,7 @@ class FetchTracker(SqliteStore):
         """
         if next_match is None:  # empty schedule: the wait stored by record_fetch (8h for rows from before it existed)
             return empty_wait_hours if empty_wait_hours is not None else FETCH_THRESHOLDS["unknown"]["recheck_hours"]
-        if match_count >= FETCH_THRESHOLDS["season"]["min_matches"]:
+        if _is_full_season(match_count):
             return FETCH_THRESHOLDS["season"]["recheck_hours"]
         return self._match_band_hours(next_match, now, match_count)
 
@@ -177,8 +199,11 @@ class FetchTracker(SqliteStore):
         else:
             return FETCH_THRESHOLDS["near"]["recheck_hours"]
 
-    def record_fetch(self, entity_name: str, next_match: datetime | None, match_count: int, player_type: str = "team") -> None:
+    def record_fetch(self, entity_name: str, next_match: datetime | None, match_count: int, player_type: str = "team",
+                     full: bool = True) -> None:
         """Record a successful fetch for this entity, along with its next match time.
+
+        A full fetch (every page) also becomes the entity's last_full_fetch; a first-page fetch keeps the stored one.
 
         An empty result (no next match) also stores how long to wait before the next check: the 'unknown'
         interval during the first grace_days of empty results, then double the previous wait for each
@@ -191,8 +216,8 @@ class FetchTracker(SqliteStore):
                 empty_since, empty_wait_hours = self._next_empty_wait(self._read_state(conn, entity_name), now, player_type)
             conn.execute("""
                 INSERT INTO fetch_log (team_name, last_fetched, next_match, match_count, last_failed, fail_streak,
-                                       empty_since, empty_wait_hours)
-                VALUES (?, ?, ?, ?, NULL, 0, ?, ?)
+                                       empty_since, empty_wait_hours, last_full_fetch)
+                VALUES (?, ?, ?, ?, NULL, 0, ?, ?, ?)
                 ON CONFLICT(team_name) DO UPDATE SET
                     last_fetched = excluded.last_fetched,
                     next_match = excluded.next_match,
@@ -200,14 +225,16 @@ class FetchTracker(SqliteStore):
                     last_failed = NULL,
                     fail_streak = 0,
                     empty_since = excluded.empty_since,
-                    empty_wait_hours = excluded.empty_wait_hours
+                    empty_wait_hours = excluded.empty_wait_hours,
+                    last_full_fetch = COALESCE(excluded.last_full_fetch, fetch_log.last_full_fetch)
             """, (
                 entity_name,
                 now.isoformat(),
                 _to_iso(next_match),
                 match_count,
                 _to_iso(empty_since),
-                empty_wait_hours
+                empty_wait_hours,
+                now.isoformat() if full else None
             ))
 
     @staticmethod
